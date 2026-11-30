@@ -1,3 +1,4 @@
+
 AddCSLuaFile("autorun/client/cl_buildmode.lua")
 
 -- Cache tables.
@@ -12,8 +13,30 @@ local BM_PLAYER_STATES = {
     [1] = "build",
 }
 
-local bm_timeout = 1 -- Todo: make this a server cvar.
-local bm_admin_bypass = 0  -- Todo: make this a server cvar.
+-- ConVar params as a table.
+-- Not necessary to put these into a table, just felt like doing it this way.
+-- Makes code a bit neater.
+local BM_CVARS = {
+    {
+        name = "bm_sv_timeout",
+        def = 60,
+        flags = {FCVAR_ARCHIVE, FCVAR_NOTIFY, FCVAR_REPLICATED},
+        desc = "The max amount of time (in seconds) before a player is allowed to change modes again.",
+        min = 1,
+        max = nil,
+    },
+    {
+        name = "bm_sv_admin_bypass",
+        def = 0,
+        flags = {FCVAR_ARCHIVE, FCVAR_NOTIFY, FCVAR_REPLICATED},
+        desc = "Whether or not admins can bypass noclip restrictions.",
+        min = 0,
+        max = 1,
+    },
+}
+
+CreateConVar(BM_CVARS[1].name, BM_CVARS[1].def, BM_CVARS[1].flags, BM_CVARS[1].desc, BM_CVARS[1].min, BM_CVARS[1].max)
+CreateConVar(BM_CVARS[2].name, BM_CVARS[2].def, BM_CVARS[2].flags, BM_CVARS[2].desc, BM_CVARS[2].min, BM_CVARS[2].max)
 
 gameevent.Listen("player_activate")
 gameevent.Listen("player_say")
@@ -21,6 +44,7 @@ gameevent.Listen("entity_killed")
 
 util.AddNetworkString("BM_ClientStateChanged")
 util.AddNetworkString("BM_TempClientHalo")
+util.AddNetworkString("BM_NotifyAll")
 
 -- Inserts our own player data table into the cache when a player connects to the server.
 hook.Add("player_activate", "BM_SetupPlayerData", function(data)
@@ -34,10 +58,10 @@ hook.Add("player_activate", "BM_SetupPlayerData", function(data)
 end)
 
 -- Changes player state when a player says !build or !pvp, if the player isn't in timeout.
-hook.Add("player_say", "BM_ChangePlayerState", function(data)
-    local MSG = string.lower(data.text)
-    local SID = Player(data.userid):SteamID()
-    local ply = Player(data.userid)
+hook.Add("PlayerSay", "BM_ChangePlayerState", function(ply, text)
+    local MSG = string.lower(text)
+    local SID = ply:SteamID()
+    local TID = "bm_" .. SID
 
     if BM_CACHED_PLAYERS[SID].CanChangeState == true then
         if MSG == "!build" then
@@ -45,31 +69,41 @@ hook.Add("player_say", "BM_ChangePlayerState", function(data)
                 BM_CACHED_PLAYERS[SID].State = BM_PLAYER_STATES[1]
                 BM_CACHED_PLAYERS[SID].CanChangeState = false
 
+                net.Start("BM_NotifyAll")
+                net.WritePlayer(ply)
+                net.WriteBit(true)
+
                 for i, p in player.Iterator() do
-                    p:ChatPrint(ply:Nick() .. " is now in Build mode.")
+                    net.Send(p)
                 end
 
                 net.Start("BM_ClientStateChanged")
                 net.WriteBit(true)
                 net.Send(ply)
 
-                if timer.Exists("bm_blocker_timer") then
-                    timer.Start("bm_blocker_timer")
+                if timer.Exists(TID) then
+                    timer.Start(TID)
                 else
-                    timer.Create("bm_blocker_timer", bm_timeout, 1, function()
+                    timer.Create(TID, GetConVarNumber("bm_sv_timeout"), 1, function()
                         BM_CACHED_PLAYERS[SID].CanChangeState = true
                     end)
                 end
             else
                 ply:ChatPrint("You are already in Build mode.")
             end
+
+            return ""
         elseif MSG == "!pvp" then
             if BM_CACHED_PLAYERS[SID].State == BM_PLAYER_STATES[1] then
                 BM_CACHED_PLAYERS[SID].State = BM_PLAYER_STATES[0]
                 BM_CACHED_PLAYERS[SID].CanChangeState = false
 
+                net.Start("BM_NotifyAll")
+                net.WritePlayer(ply)
+                net.WriteBit(false)
+
                 for i, p in player.Iterator() do
-                    p:ChatPrint(ply:Nick() .. " is now in PvP mode.")
+                    net.Send(p)
                 end
 
                 net.Start("BM_ClientStateChanged")
@@ -78,20 +112,24 @@ hook.Add("player_say", "BM_ChangePlayerState", function(data)
 
                 ply:SetMoveType(MOVETYPE_WALK) -- Basically forces player out of noclip.
 
-                if timer.Exists("bm_blocker_timer") then
-                    timer.Start("bm_blocker_timer")
+                if timer.Exists(TID) then
+                    timer.Start(TID)
                 else
-                    timer.Create("bm_blocker_timer", bm_timeout, 1, function()
+                    timer.Create(TID, GetConVarNumber("bm_sv_timeout"), 1, function()
                         BM_CACHED_PLAYERS[SID].CanChangeState = true
                     end)
                 end
             else
                 ply:ChatPrint("You are already in PvP mode.")
             end
+
+            return ""
         end
     else
         if MSG == "!build" || MSG == "!pvp" then
-            ply:ChatPrint("You must wait " .. string.NiceTime(timer.TimeLeft("bm_blocker_timer")) .. " before changing modes.")
+            ply:ChatPrint("You must wait " .. string.NiceTime(timer.TimeLeft(TID)) .. " before changing modes.")
+
+            return ""
         end
     end
 end)
@@ -101,7 +139,7 @@ hook.Add("PlayerNoClip", "BM_NoClip", function(ply, noclip)
     if BM_CACHED_PLAYERS[ply:SteamID()].State == BM_PLAYER_STATES[1] then
         return true
     else
-        if ply:IsAdmin() && bm_admin_bypass == 1 then
+        if ply:IsAdmin() && GetConVarNumber("bm_sv_admin_bypass") == 1 then
             return true
         else
             ply:ChatPrint("You can't noclip while in PvP mode. Type !build in chat to switch modes.")
@@ -114,6 +152,17 @@ end)
 -- If the attacker is in build mode, or is an entity owned by a player who is in Build mode, this blocks the damage.
 -- Also grants universal damage immunity to players in Build mode.
 hook.Add("PlayerShouldTakeDamage", "BM_DamageFilter", function(victim, attacker)
+    if BM_CACHED_PLAYERS[victim:SteamID()].State == BM_PLAYER_STATES[1] then
+        if attacker:IsPlayer() && attacker != victim then
+            net.Start("BM_TempClientHalo")
+            net.WriteString(victim:SteamID())
+            net.WritePlayer(victim)
+            net.Send(attacker)
+            --net.Broadcast() -- For testing purposes.
+        end
+
+        return false
+    end
     if attacker:IsPlayer() then
         if BM_CACHED_PLAYERS[attacker:SteamID()].State == BM_PLAYER_STATES[1] then
             return false
@@ -125,36 +174,29 @@ hook.Add("PlayerShouldTakeDamage", "BM_DamageFilter", function(victim, attacker)
             end
         end
     end
-    if BM_CACHED_PLAYERS[victim:SteamID()].State == BM_PLAYER_STATES[1] then
-        if attacker:IsPlayer() && attacker != victim then
-            net.Start("BM_TempClientHalo")
-            net.WriteString(victim:SteamID())
-            net.WritePlayer(victim)
-            net.Send(attacker)
-        end
-
-        return false
-    end
 end)
 
 -- Restarts the blocker timer when the player kills another player.
 -- Anti-trolling measure so that players can't just kill someone and then immediately enter Build mode as a cheat.
 hook.Add("entity_killed", "BM_RestartBlockerTimer", function(data)
-    local attacker = Entity(data.entindex_attacker)
-    local vicitm = Entity(data.entindex_killed)
+    if data.entindex_attacker != nil then
+        local attacker = Entity(data.entindex_attacker)
+        local vicitm = Entity(data.entindex_killed)
 
-    if attacker:IsPlayer() && vicitm:IsPlayer() then
-        if attacker != vicitm then
-            local SID = attacker:SteamID()
+        if attacker:IsPlayer() && vicitm:IsPlayer() then
+            if attacker != vicitm then
+                local SID = attacker:SteamID()
+                local TID = "bm_" .. SID
 
-            BM_CACHED_PLAYERS[SID].CanChangeState = false
+                BM_CACHED_PLAYERS[SID].CanChangeState = false
 
-            if timer.Exists("bm_blocker_timer") then
-                timer.Start("bm_blocker_timer")
-            else
-                timer.Create("bm_blocker_timer", bm_timeout, 1, function()
-                    BM_CACHED_PLAYERS[SID].CanChangeState = true
-                end)
+                if timer.Exists(TID) then
+                    timer.Start(TID)
+                else
+                    timer.Create(TID, GetConVarNumber("bm_sv_timeout"), 1, function()
+                        BM_CACHED_PLAYERS[SID].CanChangeState = true
+                    end)
+                end
             end
         end
     end
