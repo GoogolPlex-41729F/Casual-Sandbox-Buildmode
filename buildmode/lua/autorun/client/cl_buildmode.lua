@@ -1,10 +1,9 @@
 
-local color_halo_white = Color(255, 255, 255, 255)
-local color_semiopaque = Color(255, 255, 255, 100)
-
 local halos = {}
 
 local client_state = 0
+
+local color_notice = Color(255, 255, 255, 100)
 
 -- Updates local state.
 net.Receive("BM_ClientStateChanged", function()
@@ -19,20 +18,14 @@ end)
 net.Receive("BM_TempClientHalo", function()
     local SID = net.ReadString()
     local ply = net.ReadPlayer()
-    local tbl = {
-        plys = {ply}, -- Workaround to cause individual players to glow, since halo.Add() only accepts tables instead of single entity entries.
-    }
+    local tbl = {plys = {ply}} -- Workaround to cause individual players to glow, since halo.Add() only accepts tables instead of single entity entries.
     local TID = "bm_" .. SID
 
     halos[TID] = tbl
 
-    if timer.Exists(TID) then
-        timer.Start(TID)
-    else
-        timer.Create(TID, 2, 1, function()
-            halos[TID] = nil
-        end)
-    end
+    timer.Create(TID, 2, 1, function()
+        halos[TID] = nil
+    end)
 end)
 
 -- Colorful chat messages to be displayed whenever someone's global state changes.
@@ -62,6 +55,6 @@ hook.Add("HUDPaintBackground", "BM_BuildModeNotice", function()
     local ply = LocalPlayer()
 
     if client_state == 1 then
-        draw.DrawText("BUILD MODE ACTIVE", "Trebuchet24", ScrW() * 0.5, 25, color_semiopaque, TEXT_ALIGN_CENTER)
+        draw.DrawText("BUILD MODE ACTIVE", "Trebuchet24", ScrW() * 0.5, 25, color_notice, TEXT_ALIGN_CENTER)
     end
 end)
